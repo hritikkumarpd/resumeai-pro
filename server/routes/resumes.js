@@ -12,7 +12,7 @@ function validateResumePayload(body) {
   }
   if (body.accent_color !== undefined && (typeof body.accent_color !== 'string' || !/^#[0-9a-f]{6}$/i.test(body.accent_color))) return 'Invalid accent color.'
   if (body.data !== undefined && (!body.data || typeof body.data !== 'object' || Array.isArray(body.data))) return 'Invalid resume data.'
-  if (body.ats_score != null && (!Number.isFinite(body.ats_score) || body.ats_score < 0 || body.ats_score > 100)) return 'Invalid ATS score.'
+  if (body.ats_score != null && (!Number.isInteger(body.ats_score) || body.ats_score < 0 || body.ats_score > 100)) return 'Invalid ATS score.'
   return null
 }
 
@@ -63,7 +63,7 @@ router.post('/', requireAuth, async (req, res) => {
     .from('resumes')
     .insert({
       user_id:      req.user.id,
-      title:        title || 'My Resume',
+      title:        title.trim(),
       data:         data  || {},
       template:     template    || "Classic ATS (Jake's / Overleaf)",
       accent_color: accent_color || '#000000',
@@ -121,7 +121,7 @@ router.put('/:id', requireAuth, async (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Resume not found.' })
 
   const updates = { updated_at: new Date().toISOString() }
-  if (title        !== undefined) updates.title        = title
+  if (title        !== undefined) updates.title        = title.trim()
   if (data         !== undefined) updates.data         = data
   if (template     !== undefined) updates.template     = template
   if (accent_color !== undefined) updates.accent_color = accent_color
@@ -206,6 +206,7 @@ router.post('/:id/duplicate', requireAuth, async (req, res) => {
       template:     original.template,
       accent_color: original.accent_color,
       font:         original.font,
+      ats_score:    original.ats_score ?? null,
     })
     .select()
     .single()

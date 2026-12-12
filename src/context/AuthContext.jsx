@@ -187,8 +187,12 @@ export function AuthProvider({ children }) {
     // Keep profile defaults scoped to this account on shared devices.
     if (user?.id) {
       const storageKey = `user_default_resume_${user.id}`
-      const existing = JSON.parse(localStorage.getItem(storageKey) || '{}')
-      localStorage.setItem(storageKey, JSON.stringify({ ...existing, ...updates }))
+      try {
+        const existing = JSON.parse(localStorage.getItem(storageKey) || '{}')
+        localStorage.setItem(storageKey, JSON.stringify({ ...(existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}), ...updates }))
+      } catch (err) {
+        console.warn('Unable to cache profile defaults:', err?.message)
+      }
     }
 
     // 5. Update local profile state
@@ -201,7 +205,13 @@ export function AuthProvider({ children }) {
 
   const getUserDefaults = useCallback(() => {
     if (!user?.id) return {}
-    const local = JSON.parse(localStorage.getItem(`user_default_resume_${user.id}`) || '{}')
+    let local = {}
+    try {
+      const cached = JSON.parse(localStorage.getItem(`user_default_resume_${user.id}`) || '{}')
+      if (cached && typeof cached === 'object' && !Array.isArray(cached)) local = cached
+    } catch (err) {
+      console.warn('Unable to read cached profile defaults:', err?.message)
+    }
     const fullName = local.name || local.full_name || profile?.full_name || user.user_metadata?.full_name || ''
     const savedPhoto = local.photo || profile?.photo || profile?.avatar_url || user.user_metadata?.photo || user.user_metadata?.avatar_url || ''
     return {

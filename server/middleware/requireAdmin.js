@@ -1,10 +1,11 @@
 const crypto = require('crypto')
+const { requireAuth } = require('./requireAuth')
 
 /**
  * Middleware: restrict to admin users.
  * Checks X-Admin-Secret header against env var using timingSafeEqual.
  */
-function requireAdmin(req, res, next) {
+function verifyAdminSecret(req, res, next) {
   const adminSecret = process.env.ADMIN_SECRET
   if (!adminSecret || (adminSecret === 'your-super-secret-admin-key-change-this' && process.env.NODE_ENV === 'production')) {
     console.error('ADMIN_SECRET is not securely configured on server')
@@ -24,6 +25,14 @@ function requireAdmin(req, res, next) {
   }
 
   next()
+}
+
+function requireAdmin(req, res, next) {
+  return requireAuth(req, res, () => {
+    const allowedIds = (process.env.ADMIN_USER_IDS || '').split(',').map(id => id.trim()).filter(Boolean)
+    if (allowedIds.length && !allowedIds.includes(req.user.id)) return res.status(403).json({ error: 'Forbidden — admin access only.' })
+    return verifyAdminSecret(req, res, next)
+  })
 }
 
 module.exports = { requireAdmin }

@@ -1145,6 +1145,8 @@ export default function Builder() {
   const [saveStatus, setSaveStatus] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
   const saveVersionRef = useRef(0)
   const saveInFlightRef = useRef(false)
+  const lastFailedAttemptRef = useRef(null)
+  const loadGenerationRef = useRef(0)
   const savedUrlIdRef = useRef(null)
   const [loadState, setLoadState] = useState('loading')
   const autosaveTimerRef = useRef(null)
@@ -1284,10 +1286,13 @@ export default function Builder() {
       savedUrlIdRef.current = null
       return
     }
+    loadGenerationRef.current += 1
+    lastFailedAttemptRef.current = null
     isInitializingRef.current = true
     setLoadState('loading')
     if (!resumeIdFromUrl) {
       setCurrentResumeId(null)
+      setSaveStatus('idle')
       lastSavedDataRef.current = null
       lastSavedMetaRef.current = null
       isInitializingRef.current = false
@@ -1317,6 +1322,7 @@ export default function Builder() {
           lastSavedDataRef.current = JSON.stringify(r.data)
         }
         setCurrentResumeId(r.id)
+        setSaveStatus('idle')
         // Snapshot meta state
         lastSavedMetaRef.current = JSON.stringify({
           template: r.template, accent: r.accent_color, font: r.font, title: r.title
@@ -1341,6 +1347,8 @@ export default function Builder() {
     if (isInitializingRef.current || saveInFlightRef.current) return
     saveInFlightRef.current = true
     const version = ++saveVersionRef.current
+    const generation = loadGenerationRef.current
+    const attemptedSnapshot = JSON.stringify([dataToSave, template, accent, font, resumeTitle])
     setSaveStatus('saving')
     try {
       const currentScore = calcScore(dataToSave)
@@ -1356,7 +1364,7 @@ export default function Builder() {
       const saved = await resumeStorage.save(payload, user)
 
       // Guard against stale saves (race condition)
-      if (saveVersionRef.current !== version) return
+      if (saveVersionRef.current !== version || loadGenerationRef.current !== generation) return
 
       if (saved?.id) {
         setCurrentResumeId(saved.id)
@@ -1373,9 +1381,11 @@ export default function Builder() {
       }
       lastSavedDataRef.current = JSON.stringify(dataToSave)
       lastSavedMetaRef.current = JSON.stringify({ template, accent, font, title: resumeTitle })
+      lastFailedAttemptRef.current = saved?.error ? attemptedSnapshot : null
       setSaveStatus(saved?.error ? 'error' : 'saved')
     } catch (err) {
-      if (saveVersionRef.current !== version) return
+      if (saveVersionRef.current !== version || loadGenerationRef.current !== generation) return
+      lastFailedAttemptRef.current = attemptedSnapshot
       console.error('Save failed:', err)
       setSaveStatus('error')
     } finally {
@@ -1391,6 +1401,7 @@ export default function Builder() {
     // Skip autosave if neither data nor meta (template/accent/font/title) changed
     const serialized = JSON.stringify(data)
     const metaSerialized = JSON.stringify({ template, accent, font, title: resumeTitle })
+    if (lastFailedAttemptRef.current === JSON.stringify([data, template, accent, font, resumeTitle])) return
     if (serialized === lastSavedDataRef.current && metaSerialized === lastSavedMetaRef.current) return
 
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)

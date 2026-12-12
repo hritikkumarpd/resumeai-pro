@@ -1144,6 +1144,10 @@ export default function Builder() {
   const [resumeTitle, setResumeTitle] = useState('My Resume')
   const [saveStatus, setSaveStatus] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
   const saveVersionRef = useRef(0) // race-condition guard
+  const saveInFlightRef = useRef(false)
+  const draftIdRef = useRef(resumeIdFromUrl || null)
+  const ownUrlChangeRef = useRef(null)
+  const [loadError, setLoadError] = useState('')
   const autosaveTimerRef = useRef(null)
   const lastSavedDataRef = useRef(null)
   const isInitializingRef = useRef(true) // Suppresses autosave during initial data load
@@ -1275,6 +1279,13 @@ export default function Builder() {
 
   // Handle loading resume from resumeStorage when ?id=... is present in URL
   useEffect(() => {
+    if (resumeIdFromUrl && ownUrlChangeRef.current === resumeIdFromUrl) {
+      ownUrlChangeRef.current = null
+      return
+    }
+    isInitializingRef.current = true
+    setLoadError('')
+    draftIdRef.current = resumeIdFromUrl || null
     if (!resumeIdFromUrl) {
       // No resume to load — mark initialization complete after a short delay
       // (allows user defaults effect to run first)
@@ -1285,10 +1296,8 @@ export default function Builder() {
     const loadResume = async () => {
       try {
         const r = await resumeStorage.get(resumeIdFromUrl, user)
-        if (!isMounted || !r) {
-          isInitializingRef.current = false
-          return
-        }
+        if (!isMounted) return
+        if (!r) throw new Error('Resume not found')
         if (r.title) setResumeTitle(r.title)
         if (r.template && TEMPLATES.includes(r.template)) setTemplate(r.template)
         if (r.accent_color) setAccent(r.accent_color)
@@ -1305,16 +1314,19 @@ export default function Builder() {
           // Snapshot loaded data so autosave diff check works correctly
           lastSavedDataRef.current = JSON.stringify(r.data)
         }
+        draftIdRef.current = r.id
         setCurrentResumeId(r.id)
         // Snapshot meta state
         lastSavedMetaRef.current = JSON.stringify({
           template: r.template, accent: r.accent_color, font: r.font, title: r.title
         })
       } catch (err) {
-        console.error('Failed to load resume by ID:', err)
+        if (isMounted) {
+          console.error('Failed to load resume by ID:', err)
+          setLoadError('Unable to load this resume. Refresh the page before saving.')
+        }
       } finally {
-        // Mark initialization complete — autosave can now fire
-        setTimeout(() => { isInitializingRef.current = false }, 300)
+        if (isMounted) isInitializingRef.current = false
       }
     }
     loadResume()
@@ -1323,13 +1335,17 @@ export default function Builder() {
 
   // Core save function (shared by autosave and manual save)
   const executeSave = useCallback(async (dataToSave, idOverride) => {
+    if (isInitializingRef.current || loadError || saveInFlightRef.current) return
+    saveInFlightRef.current = true
     const version = ++saveVersionRef.current
+    const initialId = idOverride || draftIdRef.current || `res_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+    draftIdRef.current = initialId
     setSaveStatus('saving')
     try {
       const currentScore = calcScore(dataToSave)
       const payload = {
-        id: idOverride || currentResumeId,
-        title: resumeTitle || (dataToSave.personal?.name ? `${dataToSave.personal.name}'s Resume` : 'My Resume'),
+        id: initialId,
+        title: resumeTitle.trim() || (dataToSave.personal?.title ? `${dataToSave.personal.title} Resume` : 'My Resume'),
         data: dataToSave,
         template,
         accent_color: accent,
@@ -1339,13 +1355,15 @@ export default function Builder() {
       const saved = await resumeStorage.save(payload, user)
 
       // Guard against stale saves (race condition)
-      if (saveVersionRef.current !== version) return
+      if (saveVersionRef.current !== version || draftIdRef.current !== initialId) { setSaveStatus('idle'); return }
 
       if (saved?.id) {
+        draftIdRef.current = saved.id
         setCurrentResumeId(saved.id)
         // Keep the active resume ID in the URL so a page refresh reloads this draft
         // instead of initializing a new, blank resume.
         if (resumeIdFromUrl !== saved.id) {
+          ownUrlChangeRef.current = saved.id
           setSearchParams(prev => {
             const next = new URLSearchParams(prev)
             next.set('id', saved.id)
@@ -1366,13 +1384,15 @@ export default function Builder() {
       setTimeout(() => {
         if (saveVersionRef.current === version) setSaveStatus('idle')
       }, 5000)
+    } finally {
+      saveInFlightRef.current = false
     }
-  }, [currentResumeId, resumeTitle, template, accent, font, user, resumeIdFromUrl, setSearchParams])
+  }, [resumeTitle, template, accent, font, user, resumeIdFromUrl, setSearchParams, loadError])
 
   // Debounced autosave: triggers 2s after last edit (data + meta changes)
   useEffect(() => {
     // Skip autosave during initialization phase (loading from URL/Supabase)
-    if (isInitializingRef.current) return
+    if (isInitializingRef.current || loadError || saveStatus === 'saving' || saveStatus === 'error') return
 
     // Skip autosave if neither data nor meta (template/accent/font/title) changed
     const serialized = JSON.stringify(data)
@@ -1387,18 +1407,19 @@ export default function Builder() {
     return () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
     }
-  }, [data, template, accent, font, resumeTitle, executeSave])
+  }, [data, template, accent, font, resumeTitle, executeSave, loadError, saveStatus])
 
   // beforeunload: flush pending save to localStorage to prevent data loss
   useEffect(() => {
     const handleBeforeUnload = () => {
+      if (isInitializingRef.current || loadError) return
       // Only flush if there are unsaved changes
       const serialized = JSON.stringify(data)
       const metaSerialized = JSON.stringify({ template, accent, font, title: resumeTitle })
       if (serialized !== lastSavedDataRef.current || metaSerialized !== lastSavedMetaRef.current) {
         // Synchronous local-only save (no async cloud calls during unload)
         resumeStorage.saveLocal({
-          id: currentResumeId,
+          id: draftIdRef.current || currentResumeId,
           title: resumeTitle,
           data: data,
           template,
@@ -1410,7 +1431,7 @@ export default function Builder() {
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [data, currentResumeId, resumeTitle, template, accent, font, user])
+  }, [data, currentResumeId, resumeTitle, template, accent, font, user, loadError])
 
   // Manual save handler (for the Save button)
   const handleSaveResume = () => {
@@ -2013,6 +2034,7 @@ export default function Builder() {
   return (
     <div className="builder-workspace flex flex-col h-screen overflow-hidden" style={{ paddingTop: 72, background: isLight ? '#f8fafc' : '#080920' }}>
       <link rel="stylesheet" data-resume-font="" href={resumeFonts[font].stylesheet} />
+      {loadError && <div role="alert" className="p-3 text-sm text-red-700 bg-red-100">{loadError}</div>}
       {/* ── Global Sub-Header Bar (Template Selector, Font Size, View Mode, Zoom, Theme, Download) ── */}
       <header className="px-2.5 sm:px-4 py-2 border-b flex items-center justify-between gap-2 flex-wrap z-20 flex-shrink-0 transition-colors"
               style={{ background: isLight ? '#ffffff' : '#0c0e29', borderColor: isLight ? '#e2e8f0' : 'rgba(124,58,237,.2)' }}>
@@ -2176,7 +2198,7 @@ export default function Builder() {
           {/* Autosave / Save Status Indicator & Manual Save Button */}
           <button
             onClick={handleSaveResume}
-            disabled={saveStatus === 'saving'}
+            disabled={saveStatus === 'saving' || !!loadError}
             className={`flex items-center gap-1.5 text-xs px-3.5 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
               saveStatus === 'saved'
                 ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/40'

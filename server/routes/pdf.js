@@ -270,7 +270,7 @@ router.get('/quota', requireAuth, async (req, res) => {
 router.post('/render-html', requireAuth, async (req, res) => {
   const { html, name = 'Resume' } = req.body
 
-  if (!html || typeof html !== 'string') {
+  if (!html || typeof html !== 'string' || typeof name !== 'string') {
     return res.status(400).json({ error: 'Resume HTML string is required.' })
   }
 
@@ -369,7 +369,7 @@ router.post('/render-html', requireAuth, async (req, res) => {
 router.post('/generate', requireAuth, async (req, res) => {
   const { resumeData, accentColor = '#7C3AED', font = 'Inter' } = req.body
 
-  if (!resumeData || !resumeData.personal) {
+  if (!resumeData || typeof resumeData !== 'object' || Array.isArray(resumeData) || !resumeData.personal || typeof resumeData.personal !== 'object' || Array.isArray(resumeData.personal) || (resumeData.personal.name != null && typeof resumeData.personal.name !== 'string')) {
     return res.status(400).json({ error: 'Resume data with personal info is required.' })
   }
 
@@ -400,11 +400,10 @@ router.post('/generate', requireAuth, async (req, res) => {
     quotaReserved = true
   }
 
-  // Build HTML for the resume with active hyperlinks
-  const html = buildResumeHtml(resumeData, accentColor, font)
-
   let browser = null
   try {
+    // Keep HTML generation inside the quota rollback error boundary.
+    const html = buildResumeHtml(resumeData, accentColor, font)
     browser = await launchPdfBrowser()
 
     const page = await browser.newPage()

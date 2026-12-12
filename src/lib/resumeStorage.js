@@ -185,7 +185,9 @@ export const resumeStorage = {
             const finalRecord = { ...resumeRecord, id: finalId, ...res.data }
             const latestLocal = readLocal(localKey)
             const latestDraft = latestLocal.find(r => r.id === resumeId) || resumeRecord
-            const preferredRecord = { ...latestDraft, ...finalRecord, id: finalId, savedToCloud: true }
+            const preferredRecord = Date.parse(latestDraft.updated_at) > Date.parse(resumeRecord.updated_at)
+              ? { ...finalRecord, ...latestDraft, id: finalId, savedToCloud: true }
+              : { ...finalRecord, savedToCloud: true }
             const remapped = latestLocal.map(r => r.id === resumeId ? preferredRecord : r)
             writeLocal(localKey, remapped)
             return preferredRecord

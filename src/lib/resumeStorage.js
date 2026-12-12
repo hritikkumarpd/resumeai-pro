@@ -160,7 +160,7 @@ export const resumeStorage = {
             const serverRecord = { ...resumeRecord, ...res.data }
             const latestLocal = readLocal(localKey)
             const latestDraft = latestLocal.find(r => r.id === resumeId)
-            const preferredRecord = latestDraft && Date.parse(latestDraft.updated_at || 0) > Date.parse(serverRecord.updated_at || 0)
+            const preferredRecord = latestDraft && Date.parse(latestDraft.updated_at || 0) > Date.parse(resumeRecord.updated_at || 0)
               ? latestDraft : serverRecord
             const remapped = latestLocal.map(r => r.id === resumeId ? preferredRecord : r)
             writeLocal(localKey, remapped)
@@ -174,6 +174,7 @@ export const resumeStorage = {
             template: resumeRecord.template,
             accent_color: resumeRecord.accent_color,
             font: resumeRecord.font,
+            ats_score: resumeRecord.ats_score,
           })
           if (res.data?.id) {
             savedToCloud = true
@@ -181,7 +182,9 @@ export const resumeStorage = {
             const finalRecord = { ...resumeRecord, id: finalId, ...res.data }
             const latestLocal = readLocal(localKey)
             const latestDraft = latestLocal.find(r => r.id === resumeId) || resumeRecord
-            const preferredRecord = { ...finalRecord, ...latestDraft, id: finalId, savedToCloud: true }
+            const preferredRecord = Date.parse(latestDraft.updated_at || 0) > Date.parse(resumeRecord.updated_at || 0)
+              ? { ...finalRecord, ...latestDraft, id: finalId, savedToCloud: true }
+              : { ...finalRecord, savedToCloud: true }
             const remapped = latestLocal.map(r => r.id === resumeId ? preferredRecord : r)
             writeLocal(localKey, remapped)
             return preferredRecord
@@ -208,7 +211,11 @@ export const resumeStorage = {
     const userId = user?.id || 'guest'
     const localKey = getStorageKey(userId)
     const remote = user?.id && !id.startsWith('res_')
-    if (remote) await resumeApi.delete(id)
+    if (remote) {
+      try { await resumeApi.delete(id) } catch (err) {
+        if (err?.response?.status !== 404) throw err
+      }
+    }
     const updated = readLocal(localKey).filter(record => record.id !== id)
     if (!writeLocal(localKey, updated)) throw new Error('Could not remove the local copy.')
     return true

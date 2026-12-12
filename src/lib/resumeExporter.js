@@ -24,27 +24,52 @@ export function exportResumeToJson(data, title = 'resume', appearance = {}) {
   URL.revokeObjectURL(url)
 }
 
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isStringArray = value => Array.isArray(value) && value.every(item => typeof item === 'string')
+
+export function validateResumeBackup(parsed) {
+  if (!isRecord(parsed)) throw new Error('Invalid JSON resume schema.')
+  const resumeData = parsed.data ?? parsed
+  if (!isRecord(resumeData) || !isRecord(resumeData.personal)) throw new Error('Invalid JSON resume schema: missing personal info.')
+  if (Object.values(resumeData.personal).some(value => typeof value !== 'string')) throw new Error('Invalid personal info fields.')
+  if (resumeData.summary !== undefined && typeof resumeData.summary !== 'string') throw new Error('Invalid summary.')
+  for (const section of ['skills']) {
+    if (section in resumeData && !isStringArray(resumeData[section])) throw new Error(`Invalid ${section} section.`)
+  }
+  for (const section of ['experience', 'education', 'projects', 'certifications']) {
+    if (!(section in resumeData)) continue
+    const rows = resumeData[section]
+    if (!Array.isArray(rows) || rows.some(row => !isRecord(row))) throw new Error(`Invalid ${section} section.`)
+    const ids = new Set()
+    for (const row of rows) {
+      if (!['string', 'number'].includes(typeof row.id) || ids.has(String(row.id))) throw new Error(`Missing or duplicate ID in ${section}.`)
+      ids.add(String(row.id))
+      for (const [key, value] of Object.entries(row)) {
+        if (key === 'id') continue
+        if (key === 'bullets' && section === 'experience') {
+          if (!isStringArray(value)) throw new Error('Invalid experience bullets.')
+        } else if (typeof value !== 'string') throw new Error(`Invalid ${section} field: ${key}.`)
+      }
+      if (section === 'experience' && !isStringArray(row.bullets)) throw new Error('Missing experience bullets.')
+    }
+  }
+  if ('skillCategories' in resumeData && (!isRecord(resumeData.skillCategories) || Object.values(resumeData.skillCategories).some(value => typeof value !== 'string'))) throw new Error('Invalid skill categories.')
+  return {
+    data: resumeData,
+    title: typeof parsed.resumeTitle === 'string' ? parsed.resumeTitle : resumeData.personal.title,
+    font: parsed.appearance?.font,
+    template: parsed.appearance?.template,
+    appearance: parsed.appearance,
+  }
+}
+
 export function parseResumeFromJsonFile(file) {
+  if (file.size > 5 * 1024 * 1024) return Promise.reject(new Error('JSON backup must be 5 MB or smaller.'))
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = (e) => {
       try {
-        const parsed = JSON.parse(e.target.result)
-        const resumeData = parsed.data || parsed
-        if (!resumeData.personal || typeof resumeData.personal !== 'object' || Array.isArray(resumeData.personal)) {
-          throw new Error('Invalid JSON resume schema: missing personal info.')
-        }
-        for (const section of ['experience', 'education', 'skills', 'projects', 'certifications']) {
-          if (section in resumeData && !Array.isArray(resumeData[section])) {
-            throw new Error(`Invalid ${section} section.`)
-          }
-        }
-        resolve({
-          data: resumeData,
-          title: typeof parsed.resumeTitle === 'string' ? parsed.resumeTitle : resumeData.personal.title,
-          font: parsed.appearance?.font,
-          template: parsed.appearance?.template,
-        })
+        resolve(validateResumeBackup(JSON.parse(e.target.result)))
       } catch (err) {
         reject(new Error('Failed to parse JSON file: ' + err.message))
       }

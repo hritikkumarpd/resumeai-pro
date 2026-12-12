@@ -1,6 +1,6 @@
 /**
  * Advanced ATS Score & Audit Engine
- * Performs 12 critical checks mimicking modern Enterprise ATS parsers (Workday, Taleo, Greenhouse, Lever).
+ * Performs 12 heuristic resume quality checks; not a prediction of an employer's ATS decision.
  */
 
 const STRONG_ACTION_VERBS = new Set([
@@ -49,7 +49,7 @@ export function auditResumeATS(data) {
 
   // 3. Contact: Phone (Weight: 5)
   const phoneClean = (data.personal?.phone || '').replace(/[\s\-\(\)\+]/g, '')
-  const hasPhone = phoneClean.length >= 8
+  const hasPhone = /^\d{8,15}$/.test(phoneClean)
   checks.push({
     id: 'phone',
     category: 'Contact Info',
@@ -77,7 +77,7 @@ export function auditResumeATS(data) {
   // 5. Professional Summary (Weight: 10)
   const summaryText = (data.summary || '').trim()
   const summaryWords = summaryText ? summaryText.split(/\s+/).length : 0
-  const hasGoodSummary = summaryWords >= 30 && summaryWords <= 140
+  const hasGoodSummary = summaryWords >= 30 && summaryWords <= 120
   checks.push({
     id: 'summary',
     category: 'Summary',
@@ -89,7 +89,7 @@ export function auditResumeATS(data) {
       ? `Summary length is optimal (${summaryWords} words).`
       : summaryWords === 0
         ? 'Add a 3-4 sentence summary highlighting target role and core achievements.'
-        : `Summary is ${summaryWords < 30 ? 'too short (under 30 words)' : 'too long (over 140 words)'}. Aim for 3-4 punchy sentences.`
+        : `Summary is ${summaryWords < 30 ? 'too short (under 30 words)' : 'too long (over 120 words)'}. Aim for 3-4 punchy sentences.`
   })
   score += hasGoodSummary ? 10 : (summaryWords > 0 ? 5 : 0)
 
@@ -101,7 +101,7 @@ export function auditResumeATS(data) {
     ...(data.projects || []).map(p => p.desc || '')
   ].join(' ')
   const pronounMatch = allText.match(/\b(I|me|my|myself|we|our|us)\b/i)
-  const noFirstPerson = !pronounMatch
+  const noFirstPerson = Boolean(allText.trim()) && !pronounMatch
   checks.push({
     id: 'first_person',
     category: 'ATS Standards',
@@ -111,7 +111,7 @@ export function auditResumeATS(data) {
     maxPoints: 5,
     tip: noFirstPerson
       ? 'Clean 3rd-person executive tone maintained.'
-      : `Avoid personal pronouns like "${pronounMatch?.[0]}". Begin bullet points directly with past-tense action verbs.`
+      : pronounMatch ? `Avoid personal pronouns like "${pronounMatch[0]}". Begin bullets with action verbs.` : "Add resume content before evaluating writing style."
   })
   if (noFirstPerson) score += 5
 
@@ -126,10 +126,10 @@ export function auditResumeATS(data) {
     points: expCount >= 2 ? 10 : (expCount === 1 ? 7 : 0),
     maxPoints: 10,
     tip: expCount >= 2
-      ? `${expCount} verified professional roles documented.`
+      ? `${expCount} professional roles listed.`
       : expCount === 1
-        ? '1 experience entry found. Adding 1 more internship or role improves candidate ranking.'
-        : 'Add at least 1 work experience or relevant internship.'
+        ? '1 experience entry found. Add further roles only if you actually held them.'
+        : 'List real experience or internships if available; freshers may focus on projects.'
   })
   score += expCount >= 2 ? 10 : (expCount === 1 ? 7 : 0)
 
@@ -173,7 +173,7 @@ export function auditResumeATS(data) {
   score += actionVerbsFound >= 3 ? 10 : (actionVerbsFound >= 1 ? 5 : 0)
 
   // 10. Technical & Core Skills Density (Weight: 15)
-  const skillsCount = (data.skills || []).filter(s => s && s.trim()).length
+  const skillsCount = new Set((data.skills || []).filter(s => typeof s === 'string' && s.trim()).map(s => s.trim().toLowerCase())).size
   const hasGoodSkills = skillsCount >= 8
   checks.push({
     id: 'skills',
@@ -194,7 +194,7 @@ export function auditResumeATS(data) {
   checks.push({
     id: 'education',
     category: 'Education',
-    label: 'Verified Degree & College Information',
+    label: 'Degree & College Information',
     passed: hasEdu,
     points: hasEdu ? 8 : 0,
     maxPoints: 8,
@@ -218,10 +218,10 @@ export function auditResumeATS(data) {
   })
   score += projCount >= 2 ? 7 : (projCount === 1 ? 4 : 0)
 
-  const finalScore = Math.min(Math.max(score, 15), maxScore)
-  const grade = finalScore >= 90 ? 'A+ (Top 5%)'
-              : finalScore >= 80 ? 'A (Strong ATS Pass)'
-              : finalScore >= 65 ? 'B (Moderate Match)'
+  const finalScore = Math.min(Math.max(score, 0), maxScore)
+  const grade = finalScore >= 90 ? 'A+ (High quality)'
+              : finalScore >= 80 ? 'A (Strong quality)'
+              : finalScore >= 65 ? 'B (Moderate quality)'
               : 'Needs Improvement'
 
   const passedCount = checks.filter(c => c.passed).length

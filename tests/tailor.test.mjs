@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evidenceFromResume, retrieveEvidence, validateRanking, applyRanking } from '../shared/tailor.mjs'
+import { evidenceFromResume, retrieveEvidence, validateRanking, applyRanking } from '../server/lib/tailor.mjs'
 const resume = { personal: {email:'private@example.com', photo:'secret'}, summary:'Graduate', skills:['Python','Node.js'], projects:[{name:'API',desc:'Node.js'},{name:'ML',desc:'Python'}], education:[{degree:'B.Tech'}], certifications:[], experience:[{company:'Actual',role:'Intern',bullets:['Testing','Python automation']}] }
 test('only career evidence is exposed, not contact fields', () => {
   const facts = evidenceFromResume(resume)

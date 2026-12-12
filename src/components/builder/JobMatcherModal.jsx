@@ -1,7 +1,7 @@
 import BuilderDialog from './BuilderDialog'
 import React, { useState, useRef } from 'react'
 import api, { resumeApi } from '../../lib/api'
-import { evidenceFromResume, applyRanking } from '../../../shared/tailor.mjs'
+import { evidenceFromResume, applyRanking } from '../../../server/lib/tailor.mjs'
 
 export default function JobMatcherModal({ jdText, setJdText, analysis, resume, resumeTitle, font, accent, template, onClose, isLight }) {
   const [confirmed, setConfirmed] = useState(false)

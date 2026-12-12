@@ -18,7 +18,7 @@ router.post('/tailor', requireAuth, dailyLimit, async (req, res) => {
   if (active >= 2) return res.status(429).json({error: 'AI is busy. Please retry shortly.'})
   active++
   try {
-    const { retrieveEvidence, validateRanking } = await import('../../shared/tailor.mjs')
+    const { retrieveEvidence, validateRanking } = await import('../lib/tailor.mjs')
     const retrieved = retrieveEvidence(jd, facts)
     const model = process.env.GROQ_TAILOR_MODEL || 'openai/gpt-oss-120b'
     const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {

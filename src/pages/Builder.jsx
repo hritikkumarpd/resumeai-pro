@@ -1128,7 +1128,7 @@ export default function Builder() {
   const { theme } = useTheme()
   const isLight = theme === 'light'
 
-  const { user, profile, getUserDefaults, updateProfile } = useAuth()
+  const { user, profile, loading: authLoading, getUserDefaults, updateProfile } = useAuth()
   const [data, setData] = useState(defaultData)
   const [accent, setAccent] = useState('#000000')
   const [font, setFont] = useState('Times New Roman')
@@ -1143,7 +1143,10 @@ export default function Builder() {
   const [currentResumeId, setCurrentResumeId] = useState(resumeIdFromUrl || null)
   const [resumeTitle, setResumeTitle] = useState('My Resume')
   const [saveStatus, setSaveStatus] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
-  const saveVersionRef = useRef(0) // race-condition guard
+  const saveVersionRef = useRef(0)
+  const saveInFlightRef = useRef(false)
+  const savedUrlIdRef = useRef(null)
+  const [loadState, setLoadState] = useState('loading')
   const autosaveTimerRef = useRef(null)
   const lastSavedDataRef = useRef(null)
   const isInitializingRef = useRef(true) // Suppresses autosave during initial data load
@@ -1218,6 +1221,7 @@ export default function Builder() {
 
   // Auto-populate logged in user defaults & saved photo into resume builder
   useEffect(() => {
+    if (resumeIdFromUrl || authLoading) return
     const defaults = getUserDefaults ? getUserDefaults() : {}
     const savedPhoto = defaults.photo || ''
 
@@ -1264,7 +1268,7 @@ export default function Builder() {
       }
       return prev
     })
-  }, [user, profile, getUserDefaults])
+  }, [user, profile, getUserDefaults, resumeIdFromUrl, authLoading])
 
   // Handle URL query parameter template changes
   useEffect(() => {
@@ -1275,20 +1279,27 @@ export default function Builder() {
 
   // Handle loading resume from resumeStorage when ?id=... is present in URL
   useEffect(() => {
+    if (authLoading) return
+    if (resumeIdFromUrl && savedUrlIdRef.current === resumeIdFromUrl) {
+      savedUrlIdRef.current = null
+      return
+    }
+    isInitializingRef.current = true
+    setLoadState('loading')
     if (!resumeIdFromUrl) {
-      // No resume to load — mark initialization complete after a short delay
-      // (allows user defaults effect to run first)
-      const timer = setTimeout(() => { isInitializingRef.current = false }, 500)
-      return () => clearTimeout(timer)
+      setCurrentResumeId(null)
+      lastSavedDataRef.current = null
+      lastSavedMetaRef.current = null
+      isInitializingRef.current = false
+      setLoadState('ready')
+      return
     }
     let isMounted = true
     const loadResume = async () => {
       try {
         const r = await resumeStorage.get(resumeIdFromUrl, user)
-        if (!isMounted || !r) {
-          isInitializingRef.current = false
-          return
-        }
+        if (!isMounted) return
+        if (!r) throw new Error('Resume not found.')
         if (r.title) setResumeTitle(r.title)
         if (r.template && TEMPLATES.includes(r.template)) setTemplate(r.template)
         if (r.accent_color) setAccent(r.accent_color)
@@ -1311,18 +1322,24 @@ export default function Builder() {
           template: r.template, accent: r.accent_color, font: r.font, title: r.title
         })
       } catch (err) {
+        if (!isMounted) return
         console.error('Failed to load resume by ID:', err)
-      } finally {
-        // Mark initialization complete — autosave can now fire
-        setTimeout(() => { isInitializingRef.current = false }, 300)
+        setLoadState('error')
+        return
+      }
+      if (isMounted) {
+        isInitializingRef.current = false
+        setLoadState('ready')
       }
     }
     loadResume()
     return () => { isMounted = false }
-  }, [resumeIdFromUrl, user])
+  }, [resumeIdFromUrl, user?.id, authLoading])
 
   // Core save function (shared by autosave and manual save)
   const executeSave = useCallback(async (dataToSave, idOverride) => {
+    if (isInitializingRef.current || saveInFlightRef.current) return
+    saveInFlightRef.current = true
     const version = ++saveVersionRef.current
     setSaveStatus('saving')
     try {
@@ -1346,6 +1363,7 @@ export default function Builder() {
         // Keep the active resume ID in the URL so a page refresh reloads this draft
         // instead of initializing a new, blank resume.
         if (resumeIdFromUrl !== saved.id) {
+          savedUrlIdRef.current = saved.id
           setSearchParams(prev => {
             const next = new URLSearchParams(prev)
             next.set('id', saved.id)
@@ -1356,23 +1374,19 @@ export default function Builder() {
       lastSavedDataRef.current = JSON.stringify(dataToSave)
       lastSavedMetaRef.current = JSON.stringify({ template, accent, font, title: resumeTitle })
       setSaveStatus(saved?.error ? 'error' : 'saved')
-      setTimeout(() => {
-        if (saveVersionRef.current === version) setSaveStatus('idle')
-      }, 3000)
     } catch (err) {
       if (saveVersionRef.current !== version) return
       console.error('Save failed:', err)
       setSaveStatus('error')
-      setTimeout(() => {
-        if (saveVersionRef.current === version) setSaveStatus('idle')
-      }, 5000)
+    } finally {
+      saveInFlightRef.current = false
     }
   }, [currentResumeId, resumeTitle, template, accent, font, user, resumeIdFromUrl, setSearchParams])
 
   // Debounced autosave: triggers 2s after last edit (data + meta changes)
   useEffect(() => {
     // Skip autosave during initialization phase (loading from URL/Supabase)
-    if (isInitializingRef.current) return
+    if (isInitializingRef.current || loadState !== 'ready' || saveStatus === 'saving') return
 
     // Skip autosave if neither data nor meta (template/accent/font/title) changed
     const serialized = JSON.stringify(data)
@@ -1387,11 +1401,12 @@ export default function Builder() {
     return () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
     }
-  }, [data, template, accent, font, resumeTitle, executeSave])
+  }, [data, template, accent, font, resumeTitle, executeSave, loadState, saveStatus])
 
   // beforeunload: flush pending save to localStorage to prevent data loss
   useEffect(() => {
     const handleBeforeUnload = () => {
+      if (isInitializingRef.current || loadState !== 'ready') return
       // Only flush if there are unsaved changes
       const serialized = JSON.stringify(data)
       const metaSerialized = JSON.stringify({ template, accent, font, title: resumeTitle })
@@ -1410,7 +1425,7 @@ export default function Builder() {
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [data, currentResumeId, resumeTitle, template, accent, font, user])
+  }, [data, currentResumeId, resumeTitle, template, accent, font, user, loadState])
 
   // Manual save handler (for the Save button)
   const handleSaveResume = () => {
@@ -1441,6 +1456,7 @@ export default function Builder() {
     if (!file) return
     try {
       const backup = await parseResumeFromJsonFile(file)
+      if (!window.confirm('Replace the current resume with this backup? Export a backup first if you need the current content.')) return
       setData({ ...defaultData, ...backup.data, personal: { ...defaultData.personal, ...backup.data.personal } })
       if (backup.title) setResumeTitle(backup.title)
       if (FONTS.includes(backup.font)) setFont(backup.font)
@@ -1453,12 +1469,15 @@ export default function Builder() {
     }
   }
 
-  const handleCopyPlainText = () => {
-    const text = formatResumeToPlainText(data)
-    navigator.clipboard.writeText(text)
-    setPlainTextCopied(true)
-    setTimeout(() => setPlainTextCopied(false), 2000)
-    setIsExportMenuOpen(false)
+  const handleCopyPlainText = async () => {
+    try {
+      await navigator.clipboard.writeText(formatResumeToPlainText(data))
+      setPlainTextCopied(true)
+      setTimeout(() => setPlainTextCopied(false), 2000)
+      setIsExportMenuOpen(false)
+    } catch {
+      alert('Unable to copy. Check browser clipboard permissions and try again.')
+    }
   }
 
   const upd = (key, val) => setData(d => ({ ...d, [key]: val }))
@@ -1513,7 +1532,13 @@ export default function Builder() {
   const handlePhotoUpload = (e) => {
     const file = e.target.files?.[0]
     if (!file) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      alert('Choose a JPEG, PNG or WebP image up to 5 MB.')
+      e.target.value = ''
+      return
+    }
     const reader = new FileReader()
+    reader.onerror = () => alert('Unable to read this image.')
     reader.onload = (event) => {
       const raw = event.target.result
       setTempPhoto(raw)
@@ -2010,6 +2035,12 @@ export default function Builder() {
     return () => window.removeEventListener('resize', fitOnSmallScreens)
   }, [viewMode, handleFitZoom])
 
+  if (authLoading || loadState !== 'ready') {
+    return <main className="min-h-screen pt-28 px-6 text-center" role="status">
+      {loadState === 'error' ? <><p>Could not load this resume. Editing and autosave are paused to protect your data.</p><button type="button" className="btn-primary mt-4" onClick={() => window.location.reload()}>Retry loading</button><Link to="/dashboard" className="block mt-4 underline">Back to dashboard</Link></> : <p>Loading resume…</p>}
+    </main>
+  }
+
   return (
     <div className="builder-workspace flex flex-col h-screen overflow-hidden" style={{ paddingTop: 72, background: isLight ? '#f8fafc' : '#080920' }}>
       <link rel="stylesheet" data-resume-font="" href={resumeFonts[font].stylesheet} />
@@ -2092,7 +2123,7 @@ export default function Builder() {
           }`}
                title="Resume Font Size: Decrease (A-) or Increase (A+)">
             <button onClick={() => setFontSizeScale(s => Math.max(0.80, +(s - 0.05).toFixed(2)))}
-                    title="Smaller Font (Fit to 1 Page)"
+                    title="Decrease resume font size"
                     className={`text-xs font-bold px-1 transition-colors ${
                       isLight ? 'text-slate-600 hover:text-slate-900' : 'text-slate-300 hover:text-white'
                     }`}>
@@ -2104,7 +2135,7 @@ export default function Builder() {
               {Math.round(fontSizeScale * 100)}%
             </span>
             <button onClick={() => setFontSizeScale(s => Math.min(1.25, +(s + 0.05).toFixed(2)))}
-                    title="Larger Font (Fill Space)"
+                    title="Increase resume font size"
                     className={`text-xs font-bold px-1 transition-colors ${
                       isLight ? 'text-slate-600 hover:text-slate-900' : 'text-slate-300 hover:text-white'
                     }`}>
@@ -2491,6 +2522,7 @@ export default function Builder() {
                       type="text"
                       value={resumeTitle}
                       onChange={e => setResumeTitle(e.target.value)}
+                      aria-label="Dashboard resume title"
                       placeholder="e.g. Data Science Resume, AIML Resume..."
                       className="form-input text-xs w-full font-semibold"
                     />
@@ -2730,10 +2762,10 @@ export default function Builder() {
                       </datalist>
                       <div className="flex gap-2">
                         <input value={skillInput} onChange={e => setSkillInput(e.target.value)}
-                               onKeyDown={e => e.key === 'Enter' && addSkill()}
+                               aria-label="New skill" onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addSkill() } }}
                                placeholder="Add skill (e.g. PyTorch, Spring Boot)"
                                className="form-input text-xs py-2 px-3 flex-1" />
-                        <button onClick={addSkill} className="btn-primary text-xs px-3 py-2 rounded-lg">
+                        <button type="button" aria-label="Add skill" disabled={!skillInput.trim()} onClick={addSkill} className="btn-primary text-xs px-3 py-2 rounded-lg">
                           <Plus size={13} />
                         </button>
                       </div>
@@ -3496,6 +3528,7 @@ export default function Builder() {
         <RolePresetsModal
           presets={ROLE_PRESETS}
           onSelectPreset={(preset) => {
+            if (!window.confirm('Replace current resume content with a fictional example? Export your current resume first if needed.')) return
             setData(preset.data)
             setResumeTitle(preset.title)
             setIsPresetsModalOpen(false)

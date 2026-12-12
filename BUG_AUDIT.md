@@ -32,3 +32,22 @@ Run server dependency installation and test the PDF renderer in a staging enviro
 - Verify PDF text selection, fonts, overflow, pagination, links and preview equivalence; test all supported viewport sizes and keyboard accessibility.
 - Test AI provider failures, quotas, truthful generation and role-dependent resume scoring.
 - Full visual redesign and production deployment are not included in this patch.
+
+## Consolidated follow-up fixes
+This branch starts from current main and preserves the earlier builder audit changes.
+- Dashboard: six latest resumes on overview, twelve per dedicated page, search/sort/filter, score coverage, missing-score label, retry and accessibility.
+- Resume storage: guest cache isolation, stable first-save local identity, preserve creation timestamps, re-read latest local cache, no creation just from opening a fresh editor.
+- API: integral scores and normalized titles, preserve score on duplicate.
+- Payments: require sign-in; verify account ownership, gateway capture, currency and exact amount; use a single idempotent transaction for payment ledger and activation; webhook uses the same transaction. Old orders without an owner are rejected; reconcile legacy captured payments manually.
+- Admin: require valid session as well as master secret; configure ADMIN_USER_IDS (comma-separated Supabase auth user UUIDs) before rollout.
+- PDF: handle malformed names and roll back quota on HTML generation errors.
+- Gemini: per-request timeout and bounded non-stream deadline, send API key in header rather than URL.
+- Axios: guard missing request configuration in retry handler.
+
+### Release gate — do not merge/deploy before staging verification
+1. Apply migration `supabase/migrations/20261212_atomic_payment_activation.sql` in staging after existing migrations, confirm all columns/constraints and service_role-only RPC permissions.
+2. Test Razorpay test-mode capture, ownership rejection, currency/amount mismatch, repeated verify/webhook, database rollback, renewal and legacy reconciliation. Configure admin identity allowlist and confirm admin login. Do not make real payments.
+3. Run npm ci, node --test tests/*.test.mjs, npm run lint, npm run build; run server syntax checks and staging integration tests.
+4. Check all templates against editor content and exported PDF; the live browser snapshot showed inconsistent preview values, but the current source may not be deployed and the cause was not reproduced.
+5. Remaining: database-backed resume pagination/atomic create quotas, cross-device conflict handling, actual subscription expiry enforcement across frontend/backend, legacy ledger reconciliation, complete accessibility, AI quality, SEO and security testing.
+No production data, environment variables or deployments were modified. The complete build and database tests have not been run in the available environment.

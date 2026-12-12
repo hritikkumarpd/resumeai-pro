@@ -46,27 +46,6 @@ function timeAgo(dateStr) {
   return `${diffMonth} month${diffMonth > 1 ? 's' : ''} ago`
 }
 
-function ScoreRing({ score, size = 64 }) {
-  if (score == null) return null
-  const r = (size - 8) / 2
-  const circ = 2 * Math.PI * r
-  const dash = (score / 100) * circ
-  const color = score >= 80 ? '#10B981' : score >= 60 ? '#F59E0B' : '#EF4444'
-  return (
-    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
-      <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
-        <circle cx={size/2} cy={size/2} r={r} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="4" />
-        <circle cx={size/2} cy={size/2} r={r} fill="none" stroke={color} strokeWidth="4"
-                strokeLinecap="round" strokeDasharray={`${dash} ${circ}`}
-                style={{ transition: 'stroke-dasharray 1s ease' }} />
-      </svg>
-      <div className="absolute text-center">
-        <div className="font-heading font-bold text-xs" style={{ color }}>{score}</div>
-      </div>
-    </div>
-  )
-}
-
 export default function Dashboard() {
   const { user, profile, isPro, signOut, updateProfile, getUserDefaults } = useAuth()
   const { theme } = useTheme()

@@ -3587,12 +3587,11 @@ export default function Builder() {
           jdText={jdText}
           setJdText={setJdText}
           analysis={analyzeJobDescriptionMatch(jdText, data)}
-          onAddSkill={(skill) => {
-            const trimmed = skill.trim()
-            if (trimmed && !data.skills.some(s => s.toLowerCase() === trimmed.toLowerCase())) {
-              setData(d => ({ ...d, skills: [...d.skills, trimmed] }))
-            }
-          }}
+          resume={data}
+          resumeTitle={resumeTitle}
+          font={font}
+          accent={accent}
+          template={template}
           onClose={() => setIsJdModalOpen(false)}
           isLight={isLight}
         />

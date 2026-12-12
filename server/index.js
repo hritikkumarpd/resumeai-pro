@@ -120,6 +120,7 @@ app.post('/api/create-order', paymentLimiter, optionalAuth, paymentRoutes.handle
 app.post('/api/verify-payment', paymentLimiter, optionalAuth, paymentRoutes.handleVerifyPayment)
 app.use('/api/pdf',           pdfRoutes)
 app.use('/api/admin',         adminRoutes)
+app.use('/api/ai',            require('./routes/tailor'))
 app.use('/api/ai',            aiRoutes)
 
 /* ── Health Check ───────────────────────────────────────────── */

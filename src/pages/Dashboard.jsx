@@ -46,27 +46,6 @@ function timeAgo(dateStr) {
   return `${diffMonth} month${diffMonth > 1 ? 's' : ''} ago`
 }
 
-function ScoreRing({ score, size = 64 }) {
-  if (score == null) return null
-  const r = (size - 8) / 2
-  const circ = 2 * Math.PI * r
-  const dash = (score / 100) * circ
-  const color = score >= 80 ? '#10B981' : score >= 60 ? '#F59E0B' : '#EF4444'
-  return (
-    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
-      <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
-        <circle cx={size/2} cy={size/2} r={r} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="4" />
-        <circle cx={size/2} cy={size/2} r={r} fill="none" stroke={color} strokeWidth="4"
-                strokeLinecap="round" strokeDasharray={`${dash} ${circ}`}
-                style={{ transition: 'stroke-dasharray 1s ease' }} />
-      </svg>
-      <div className="absolute text-center">
-        <div className="font-heading font-bold text-xs" style={{ color }}>{score}</div>
-      </div>
-    </div>
-  )
-}
-
 export default function Dashboard() {
   const { user, profile, isPro, signOut, updateProfile, getUserDefaults } = useAuth()
   const { theme } = useTheme()
@@ -91,10 +70,17 @@ export default function Dashboard() {
   const [deleteConfirm, setDeleteConfirm] = useState(null)
 
   const [resumeActionError, setResumeActionError] = useState('')
+  const [dashboardError, setDashboardError] = useState('')
+  const [query, setQuery] = useState('')
+  const [scoreFilter, setScoreFilter] = useState('all')
+  const [page, setPage] = useState(1)
+  const [sortOrder, setSortOrder] = useState('recent')
+  const pageSize = 12
 
   // Fetch real data from storage + API
   const fetchDashboardData = useCallback(async () => {
     setLoadingData(true)
+    setDashboardError('')
     try {
       const [resumeList, clRes] = await Promise.allSettled([
         resumeStorage.list(user),
@@ -102,8 +88,12 @@ export default function Dashboard() {
       ])
       if (resumeList.status === 'fulfilled') setResumes(resumeList.value || [])
       if (clRes.status === 'fulfilled') setCoverLetters(clRes.value.data || [])
+      if (resumeList.status === 'rejected' || clRes.status === 'rejected') {
+        setDashboardError('Some dashboard data could not be loaded. Please refresh to retry.')
+      }
     } catch (err) {
       console.warn('Failed to fetch dashboard data:', err)
+      setDashboardError('Could not load dashboard data. Please refresh to retry.')
     } finally {
       setLoadingData(false)
     }
@@ -115,16 +105,24 @@ export default function Dashboard() {
 
   // Compute real stats
   const resumeCount = resumes.length
-  const avgAts = resumeCount > 0
-    ? Math.round(resumes.reduce((sum, r) => sum + (r.ats_score || 0), 0) / resumes.filter(r => r.ats_score != null).length) || 0
-    : 0
-  const hasAtsScores = resumes.some(r => r.ats_score != null)
+  const scoredResumes = resumes.filter(r => Number.isFinite(r.ats_score) && r.ats_score >= 0 && r.ats_score <= 100)
+  const avgAts = scoredResumes.length ? Math.round(scoredResumes.reduce((sum, r) => sum + r.ats_score, 0) / scoredResumes.length) : 0
+  const hasAtsScores = scoredResumes.length > 0
+  const filteredResumes = resumes.filter(r => {
+    const matchesQuery = `${r.title || ''} ${r.template || ''} ${r.data?.personal?.title || ''}`.toLowerCase().includes(query.trim().toLowerCase())
+    const scored = Number.isFinite(r.ats_score) && r.ats_score >= 0 && r.ats_score <= 100
+    return matchesQuery && (scoreFilter === 'all' || (scoreFilter === 'scored' ? scored : !scored))
+  })
+  filteredResumes.sort((a, b) => sortOrder === 'title' ? (a.title || '').localeCompare(b.title || '') : sortOrder === 'score' ? (b.ats_score ?? -1) - (a.ats_score ?? -1) : new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at))
+  const pageCount = Math.max(1, Math.ceil(filteredResumes.length / pageSize))
+  const currentPage = Math.min(page, pageCount)
+  const visibleResumes = filteredResumes.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const coverLetterCount = coverLetters.length
   const uniqueTemplates = new Set(resumes.map(r => r.template).filter(Boolean)).size
 
   const computedStats = [
     { label: 'Resumes Created', value: String(resumeCount), change: resumeCount > 0 ? `${resumeCount} total` : 'Create your first!', up: resumeCount > 0, icon: FileText },
-    { label: 'Avg ATS Score', value: hasAtsScores ? `${avgAts}%` : 'N/A', change: hasAtsScores ? 'From your resumes' : 'No scores yet', up: avgAts >= 70, icon: TrendingUp },
+    { label: 'Avg ATS Score', value: hasAtsScores ? `${avgAts}%` : 'N/A', change: hasAtsScores ? `Based on ${scoredResumes.length} of ${resumeCount} resumes` : 'No scores yet', up: avgAts >= 70, icon: TrendingUp },
     { label: 'Cover Letters', value: String(coverLetterCount), change: coverLetterCount > 0 ? `${coverLetterCount} created` : 'Create one', up: coverLetterCount > 0, icon: Mail },
     { label: 'Templates Used', value: String(uniqueTemplates), change: uniqueTemplates > 0 ? `${uniqueTemplates} different` : 'Try templates!', up: uniqueTemplates > 0, icon: LayoutTemplate },
   ]
@@ -437,6 +435,7 @@ export default function Dashboard() {
 
         {/* Main Content Area */}
         <main className="flex-1 px-4 sm:px-6 lg:px-10 py-6 sm:py-8 overflow-y-auto max-w-7xl w-full mx-auto">
+          {dashboardError && <div role="alert" className="mb-4 rounded-lg border border-amber-400 p-3">{dashboardError} <button type="button" onClick={fetchDashboardData} disabled={loadingData} className="underline">Retry</button></div>}
           {resumeActionError && <p role="alert" className="mb-4 rounded-lg border border-red-400 p-3">{resumeActionError}</p>}
         {activeTab === 'settings' ? (
           /* ═════════════════════════════════════════════════════════════ */
@@ -840,8 +839,14 @@ export default function Dashboard() {
               </Link>
             </div>
 
+            <div className="flex flex-wrap items-center gap-3 mb-5">
+              <input aria-label="Search resumes" className="form-input flex-1 min-w-[160px]" placeholder="Search resume title, role or template" value={query} onChange={e => { setQuery(e.target.value); setPage(1) }} />
+              <select aria-label="Filter by ATS score" className="form-input" value={scoreFilter} onChange={e => { setScoreFilter(e.target.value); setPage(1) }}><option value="all">All resumes</option><option value="scored">Scored</option><option value="unscored">Not scored</option></select>
+              <select aria-label="Sort resumes" className="form-input" value={sortOrder} onChange={e => { setSortOrder(e.target.value); setPage(1) }}><option value="recent">Recently updated</option><option value="title">Name A–Z</option><option value="score">Highest score</option></select>
+              <button type="button" onClick={fetchDashboardData} disabled={loadingData} className="text-sm underline">Refresh</button>
+            </div>
             {/* Resumes Grid */}
-            {resumes.length === 0 ? (
+            {loadingData ? <p role="status" className="p-6">Loading your resumes…</p> : resumes.length === 0 ? (
               <div className={`p-12 rounded-3xl border text-center ${
                 isLight ? 'bg-white border-slate-200' : 'bg-[#111338] border-purple-500/20'
               }`}>
@@ -858,7 +863,7 @@ export default function Dashboard() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {resumes.map((r) => (
+                {visibleResumes.map((r) => (
                   <div
                     key={r.id}
                     className={`group relative p-5 rounded-2xl border transition-all duration-200 hover:-translate-y-1 hover:shadow-xl flex flex-col justify-between ${
@@ -877,6 +882,7 @@ export default function Dashboard() {
                             <span>{r.ats_score}% ATS</span>
                           </div>
                         )}
+                        {r.ats_score == null && <span className="text-xs text-slate-500">Not scored</span>}
                       </div>
                       {renamingId === r.id ? (
                         <div className="mb-3" onClick={e => e.stopPropagation()}>
@@ -966,7 +972,7 @@ export default function Dashboard() {
                           <button
                             onClick={() => handleDeleteResume(r.id)}
                             className="w-8 h-8 rounded-lg flex items-center justify-center text-white bg-red-500 hover:bg-red-600 transition-all cursor-pointer animate-pulse"
-                            title="Confirm Delete"
+                            title="Confirm Delete" aria-label="Confirm resume deletion"
                           >
                             <Trash2 size={14} />
                           </button>
@@ -984,6 +990,8 @@ export default function Dashboard() {
                   </div>
                 ))}
 
+                {visibleResumes.length === 0 && <p role="status" className="col-span-full p-4">No resumes match your filters.</p>}
+                {filteredResumes.length > pageSize && <div className="col-span-full flex items-center justify-between gap-3 text-sm"><button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="disabled:opacity-40 underline">Previous</button><span>Page {currentPage} of {pageCount} · {filteredResumes.length} resumes</span><button type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)} className="disabled:opacity-40 underline">Next</button></div>}
                 {/* Create New Card */}
                 <Link
                   to="/builder"
@@ -1120,7 +1128,7 @@ export default function Dashboard() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-4">
-                    {resumes.map(r => (
+                    {resumes.slice(0, 6).map(r => (
                       <div key={r.id} className={`p-5 rounded-2xl flex items-center gap-4 group transition-all duration-200 hover:-translate-y-0.5 border ${
                         isLight ? 'bg-white border-slate-200 shadow-sm hover:shadow-md' : 'bg-[#111338] border-purple-500/20 shadow-md'
                       }`}>
@@ -1187,7 +1195,7 @@ export default function Dashboard() {
                                 type="button"
                                 onClick={(e) => handleStartRename(r, e)}
                                 className="p-0.5 text-slate-400 hover:text-purple-400 rounded transition-colors cursor-pointer opacity-70 hover:opacity-100"
-                                title="Rename resume"
+                                title="Rename resume" aria-label={`Rename ${r.title || "resume"}`}
                               >
                                 <Edit2 size={12} />
                               </button>
@@ -1196,26 +1204,18 @@ export default function Dashboard() {
                           <div className={`text-xs mb-2 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                             {r.template || 'No template'} · Updated {timeAgo(r.updated_at || r.created_at)}
                           </div>
-                          {r.ats_score != null && (
-                            <div className="flex items-center gap-2">
-                              <ScoreRing score={r.ats_score} size={36} />
-                              <div>
-                                <div className="text-xs font-semibold">{r.ats_score}% ATS</div>
-                                <div className="text-slate-500 text-[10px]">Score</div>
-                              </div>
-                            </div>
-                          )}
+                          {r.ats_score != null ? <div className="text-xs font-semibold">{r.ats_score}% ATS score</div> : <div className="text-xs text-slate-500">Not scored</div>}
                         </div>
 
-                        <div className="flex gap-1.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                          <Link to={`/builder?id=${r.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-purple-400 hover:bg-purple-400/10 transition-all cursor-pointer" title="Edit Resume">
+                        <div className="flex gap-1.5 opacity-100 transition-opacity">
+                          <Link to={`/builder?id=${r.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-purple-400 hover:bg-purple-400/10 transition-all cursor-pointer" title="Edit Resume" aria-label={`Edit ${r.title || "resume"}`}>
                             <Edit2 size={13} />
                           </Link>
                           {deleteConfirm === r.id ? (
                             <button
                               onClick={() => handleDeleteResume(r.id)}
                               className="w-8 h-8 rounded-lg flex items-center justify-center text-white bg-red-500 hover:bg-red-600 transition-all cursor-pointer animate-pulse"
-                              title="Confirm Delete"
+                              title="Confirm Delete" aria-label="Confirm resume deletion"
                             >
                               <Trash2 size={13} />
                             </button>
@@ -1223,7 +1223,7 @@ export default function Dashboard() {
                             <button
                               onClick={() => setDeleteConfirm(r.id)}
                               className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-400/10 transition-all cursor-pointer"
-                              title="Delete Resume"
+                              title="Delete Resume" aria-label={`Delete ${r.title || "resume"}`}
                             >
                               <Trash2 size={13} />
                             </button>
@@ -1232,6 +1232,7 @@ export default function Dashboard() {
                       </div>
                     ))}
 
+                    {resumes.length > 6 && <Link to="/dashboard?tab=resumes" className="text-sm underline text-center">View all {resumes.length} resumes</Link>}
                     <Link to="/builder"
                           className={`p-5 rounded-2xl flex items-center justify-center gap-2.5 transition-all duration-200 hover:-translate-y-0.5 border-dashed cursor-pointer ${
                             isLight ? 'text-slate-500 hover:text-purple-600' : 'text-slate-400 hover:text-purple-400'

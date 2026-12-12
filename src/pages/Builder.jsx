@@ -1155,6 +1155,7 @@ export default function Builder() {
   const [saveStatus, setSaveStatus] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
   const saveVersionRef = useRef(0)
   const saveInFlightRef = useRef(false)
+  const draftIdRef = useRef(resumeIdFromUrl || null)
   const lastFailedAttemptRef = useRef(null)
   const loadGenerationRef = useRef(0)
   const previousLoadedIdRef = useRef(null)
@@ -1259,7 +1260,7 @@ export default function Builder() {
     const userEmail = defaults.email || user?.email || ''
 
     setData(prev => {
-      const isDefaultAuthor = prev.personal.name === 'Hritik Kumar' || prev.personal.name === 'Alex Johnson' || !prev.personal.name
+      const isDefaultAuthor = !prev.personal.name
       if (isDefaultAuthor && (userFullName || userEmail)) {
         return {
           ...prev,
@@ -1300,6 +1301,7 @@ export default function Builder() {
       return
     }
     loadGenerationRef.current += 1
+    draftIdRef.current = resumeIdFromUrl || null
     lastFailedAttemptRef.current = null
     isInitializingRef.current = true
     setLoadState('loading')
@@ -1344,6 +1346,7 @@ export default function Builder() {
         setSpacingDensity(layout.spacingDensity)
         setData(nextData)
         previousLoadedIdRef.current = r.id
+        draftIdRef.current = r.id
         setCurrentResumeId(r.id)
         setSaveStatus('idle')
         lastSavedDataRef.current = JSON.stringify(nextData)
@@ -1369,14 +1372,16 @@ export default function Builder() {
     saveInFlightRef.current = true
     const version = ++saveVersionRef.current
     const generation = loadGenerationRef.current
+    const initialId = idOverride || draftIdRef.current || `res_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+    draftIdRef.current = initialId
     const layout = { sectionOrder, fontSizeScale, spacingDensity }
     const attemptedSnapshot = JSON.stringify([dataToSave, template, accent, font, resumeTitle, layout])
     setSaveStatus('saving')
     try {
       const currentScore = calcScore(dataToSave)
       const payload = {
-        id: idOverride || currentResumeId,
-        title: resumeTitle || (dataToSave.personal?.name ? `${dataToSave.personal.name}'s Resume` : 'My Resume'),
+        id: initialId,
+        title: resumeTitle.trim() || (dataToSave.personal?.title ? `${dataToSave.personal.title} Resume` : 'My Resume'),
         data: { ...dataToSave, _layout: layout },
         template,
         accent_color: accent,
@@ -1389,6 +1394,7 @@ export default function Builder() {
       if (saveVersionRef.current !== version || loadGenerationRef.current !== generation) return
 
       if (saved?.id) {
+        draftIdRef.current = saved.id
         setCurrentResumeId(saved.id)
         // Keep the active resume ID in the URL so a page refresh reloads this draft
         // instead of initializing a new, blank resume.
@@ -1425,6 +1431,12 @@ export default function Builder() {
     const serialized = JSON.stringify(data)
     const layout = { sectionOrder, fontSizeScale, spacingDensity }
     const metaSerialized = JSON.stringify({ template, accent, font, title: resumeTitle, ...layout })
+    // Opening a fresh editor is not a user edit. Capture the initial baseline without creating a record.
+    if (!currentResumeId && !draftIdRef.current && lastSavedDataRef.current == null) {
+      lastSavedDataRef.current = serialized
+      lastSavedMetaRef.current = metaSerialized
+      return
+    }
     if (lastFailedAttemptRef.current === JSON.stringify([data, template, accent, font, resumeTitle, layout])) return
     if (serialized === lastSavedDataRef.current && metaSerialized === lastSavedMetaRef.current) return
 
@@ -1449,8 +1461,8 @@ export default function Builder() {
       if (serialized !== lastSavedDataRef.current || metaSerialized !== lastSavedMetaRef.current) {
         // Synchronous local-only save (no async cloud calls during unload)
         resumeStorage.saveLocal({
-          id: currentResumeId,
-          title: resumeTitle,
+          id: draftIdRef.current || currentResumeId,
+          title: resumeTitle.trim() || 'My Resume',
           data: { ...data, _layout: layout },
           template,
           accent_color: accent,

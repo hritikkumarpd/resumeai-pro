@@ -5,6 +5,18 @@ const { isPaidPlan } = require('../config/plans')
 
 const FREE_PLAN_LIMIT = 3  // max resumes on free plan
 
+function validateResumePayload(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'Invalid resume payload.'
+  for (const field of ['title', 'template', 'font']) {
+    if (body[field] !== undefined && (typeof body[field] !== 'string' || !body[field].trim() || body[field].length > 250)) return `Invalid ${field}.`
+  }
+  if (body.accent_color !== undefined && (typeof body.accent_color !== 'string' || !/^#[0-9a-f]{6}$/i.test(body.accent_color))) return 'Invalid accent color.'
+  if (body.data !== undefined && (!body.data || typeof body.data !== 'object' || Array.isArray(body.data))) return 'Invalid resume data.'
+  if (body.ats_score != null && (!Number.isFinite(body.ats_score) || body.ats_score < 0 || body.ats_score > 100)) return 'Invalid ATS score.'
+  return null
+}
+
+
 /* ── GET /api/resumes ───────────────────────────────────────── */
 router.get('/', requireAuth, async (req, res) => {
   const { data, error } = await supabaseAdmin
@@ -13,12 +25,17 @@ router.get('/', requireAuth, async (req, res) => {
     .eq('user_id', req.user.id)
     .order('updated_at', { ascending: false })
 
-  if (error) return res.status(500).json({ error: error.message })
+  if (error) {
+    console.error('Resume database operation failed:', error)
+    return res.status(500).json({ error: 'Unable to complete resume operation.' })
+  }
   res.json(data)
 })
 
 /* ── POST /api/resumes ──────────────────────────────────────── */
 router.post('/', requireAuth, async (req, res) => {
+  const validationError = validateResumePayload(req.body)
+  if (validationError) return res.status(400).json({ error: validationError })
   // Enforce free plan limit
   if (!isPaidPlan(req.profile?.plan)) {
     const { count, error: countErr } = await supabaseAdmin
@@ -39,7 +56,7 @@ router.post('/', requireAuth, async (req, res) => {
     }
   }
 
-  const { title, data, template, accent_color, font } = req.body
+  const { title, data, template, accent_color, font, ats_score } = req.body
   if (!title) return res.status(400).json({ error: 'Resume title is required.' })
 
   const { data: resume, error } = await supabaseAdmin
@@ -51,11 +68,15 @@ router.post('/', requireAuth, async (req, res) => {
       template:     template    || "Classic ATS (Jake's / Overleaf)",
       accent_color: accent_color || '#000000',
       font:         font || 'Times New Roman',
+      ats_score:    ats_score ?? null,
     })
     .select()
     .single()
 
-  if (error) return res.status(500).json({ error: error.message })
+  if (error) {
+    console.error('Resume database operation failed:', error)
+    return res.status(500).json({ error: 'Unable to complete resume operation.' })
+  }
 
   // Update resume count in profile
   try {
@@ -85,6 +106,8 @@ router.get('/:id', requireAuth, async (req, res) => {
 
 /* ── PUT /api/resumes/:id ───────────────────────────────────── */
 router.put('/:id', requireAuth, async (req, res) => {
+  const validationError = validateResumePayload(req.body)
+  if (validationError) return res.status(400).json({ error: validationError })
   const { title, data, template, accent_color, font, ats_score } = req.body
 
   // Verify ownership
@@ -113,19 +136,24 @@ router.put('/:id', requireAuth, async (req, res) => {
     .select()
     .single()
 
-  if (error) return res.status(500).json({ error: error.message })
+  if (error) {
+    console.error('Resume database operation failed:', error)
+    return res.status(500).json({ error: 'Unable to complete resume operation.' })
+  }
   res.json(updated)
 })
 
 /* ── DELETE /api/resumes/:id ────────────────────────────────── */
 router.delete('/:id', requireAuth, async (req, res) => {
-  const { error } = await supabaseAdmin
+  const { data: deleted, error } = await supabaseAdmin
     .from('resumes')
     .delete()
     .eq('id', req.params.id)
     .eq('user_id', req.user.id)
+    .select('id')
 
-  if (error) return res.status(500).json({ error: error.message })
+  if (error) return res.status(500).json({ error: 'Unable to delete resume.' })
+  if (!deleted?.length) return res.status(404).json({ error: 'Resume not found.' })
 
   // Decrement resume count in profile
   try {
@@ -182,7 +210,10 @@ router.post('/:id/duplicate', requireAuth, async (req, res) => {
     .select()
     .single()
 
-  if (error) return res.status(500).json({ error: error.message })
+  if (error) {
+    console.error('Resume database operation failed:', error)
+    return res.status(500).json({ error: 'Unable to complete resume operation.' })
+  }
 
   // Increment resume count
   try {

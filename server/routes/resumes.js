@@ -39,18 +39,20 @@ router.post('/', requireAuth, async (req, res) => {
     }
   }
 
-  const { title, data, template, accent_color, font } = req.body
-  if (!title) return res.status(400).json({ error: 'Resume title is required.' })
+  const { title, data, template, accent_color, font, ats_score } = req.body
+  if (typeof title !== 'string' || !title.trim() || title.trim().length > 200) return res.status(400).json({ error: 'Resume title must contain 1–200 characters.' })
+  if (ats_score != null && (!Number.isInteger(ats_score) || ats_score < 0 || ats_score > 100)) return res.status(400).json({ error: 'Invalid ATS score.' })
 
   const { data: resume, error } = await supabaseAdmin
     .from('resumes')
     .insert({
       user_id:      req.user.id,
-      title:        title || 'My Resume',
+      title:        title.trim(),
       data:         data  || {},
       template:     template    || "Classic ATS (Jake's / Overleaf)",
       accent_color: accent_color || '#000000',
       font:         font || 'Times New Roman',
+      ats_score:    ats_score ?? null,
     })
     .select()
     .single()
@@ -87,6 +89,9 @@ router.get('/:id', requireAuth, async (req, res) => {
 router.put('/:id', requireAuth, async (req, res) => {
   const { title, data, template, accent_color, font, ats_score } = req.body
 
+  if (title !== undefined && (typeof title !== 'string' || !title.trim() || title.trim().length > 200)) return res.status(400).json({ error: 'Resume title must contain 1–200 characters.' })
+  if (ats_score != null && (!Number.isInteger(ats_score) || ats_score < 0 || ats_score > 100)) return res.status(400).json({ error: 'Invalid ATS score.' })
+
   // Verify ownership
   const { data: existing } = await supabaseAdmin
     .from('resumes')
@@ -98,7 +103,7 @@ router.put('/:id', requireAuth, async (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Resume not found.' })
 
   const updates = { updated_at: new Date().toISOString() }
-  if (title        !== undefined) updates.title        = title
+  if (title        !== undefined) updates.title        = title.trim()
   if (data         !== undefined) updates.data         = data
   if (template     !== undefined) updates.template     = template
   if (accent_color !== undefined) updates.accent_color = accent_color
@@ -119,13 +124,15 @@ router.put('/:id', requireAuth, async (req, res) => {
 
 /* ── DELETE /api/resumes/:id ────────────────────────────────── */
 router.delete('/:id', requireAuth, async (req, res) => {
-  const { error } = await supabaseAdmin
+  const { data: deleted, error } = await supabaseAdmin
     .from('resumes')
     .delete()
     .eq('id', req.params.id)
     .eq('user_id', req.user.id)
+    .select('id')
 
   if (error) return res.status(500).json({ error: error.message })
+  if (!deleted?.length) return res.status(404).json({ error: 'Resume not found.' })
 
   // Decrement resume count in profile
   try {
@@ -178,6 +185,7 @@ router.post('/:id/duplicate', requireAuth, async (req, res) => {
       template:     original.template,
       accent_color: original.accent_color,
       font:         original.font,
+      ats_score:    original.ats_score ?? null,
     })
     .select()
     .single()

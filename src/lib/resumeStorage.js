@@ -35,6 +35,8 @@ export const resumeStorage = {
     const localKey = getStorageKey(userId)
     const localResumes = readLocal(localKey)
 
+    if (!user?.id) return localResumes.sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at))
+
     try {
       // 1. Try server API
       const res = await resumeApi.list()
@@ -43,10 +45,10 @@ export const resumeStorage = {
 
         // Merge cloud and local resumes, preferring latest updated_at
         const map = new Map()
-        localResumes.forEach(r => map.set(r.id, r))
+        readLocal(localKey).forEach(r => map.set(r.id, r))
         cloudResumes.forEach(r => {
           const existing = map.get(r.id)
-          if (!existing || new Date(r.updated_at) > new Date(existing.updated_at)) {
+          if (!existing || new Date(r.updated_at) >= new Date(existing.updated_at)) {
             map.set(r.id, { ...existing, ...r })
           }
         })
@@ -77,7 +79,8 @@ export const resumeStorage = {
     const localResumes = readLocal(localKey)
     const localMatch = localResumes.find(r => r.id === id)
 
-    if (localMatch && id.startsWith('res_')) return localMatch
+    if (localMatch && (id.startsWith('res_') || !user?.id)) return localMatch
+    if (!user?.id) throw new Error('Resume not found')
 
     try {
       const res = await resumeApi.get(id)
@@ -124,7 +127,7 @@ export const resumeStorage = {
       font: payload.font || 'Times New Roman',
       ats_score: payload.ats_score != null ? payload.ats_score : null,
       updated_at: now,
-      created_at: payload.created_at || now,
+      created_at: payload.created_at || localResumes.find(r => r.id === resumeId)?.created_at || now,
     }
 
     // Cache immediately when browser storage is available.
@@ -174,6 +177,7 @@ export const resumeStorage = {
             template: resumeRecord.template,
             accent_color: resumeRecord.accent_color,
             font: resumeRecord.font,
+            ats_score: resumeRecord.ats_score,
           })
           if (res.data?.id) {
             savedToCloud = true
@@ -181,7 +185,7 @@ export const resumeStorage = {
             const finalRecord = { ...resumeRecord, id: finalId, ...res.data }
             const latestLocal = readLocal(localKey)
             const latestDraft = latestLocal.find(r => r.id === resumeId) || resumeRecord
-            const preferredRecord = { ...finalRecord, ...latestDraft, id: finalId, savedToCloud: true }
+            const preferredRecord = { ...latestDraft, ...finalRecord, id: finalId, savedToCloud: true }
             const remapped = latestLocal.map(r => r.id === resumeId ? preferredRecord : r)
             writeLocal(localKey, remapped)
             return preferredRecord
@@ -254,7 +258,7 @@ export const resumeStorage = {
         font: payload.font || 'Times New Roman',
         ats_score: payload.ats_score != null ? payload.ats_score : null,
         updated_at: now,
-        created_at: payload.created_at || now,
+        created_at: payload.created_at || localResumes.find(r => r.id === resumeId)?.created_at || now,
       }
 
       const existingIndex = localResumes.findIndex(r => r.id === resumeId)

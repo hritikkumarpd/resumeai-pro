@@ -1,6 +1,6 @@
 const router = require('express').Router()
 const crypto = require('crypto')
-const { requireAuth, optionalAuth } = require('../middleware/requireAuth')
+const { requireAuth } = require('../middleware/requireAuth')
 const { razorpay } = require('../lib/razorpay')
 const { supabaseAdmin } = require('../lib/supabase')
 const { sendSubscriptionEmail } = require('../lib/mailer')
@@ -38,7 +38,7 @@ async function handleCreateOrder(req, res) {
   try {
     const userIdShort = (req.user?.id || 'guest').replace(/[^a-zA-Z0-9]/g, '').slice(-8)
     const ts = Date.now().toString(36)  // base36 timestamp = 8 chars max
-    const rawReceipt = receipt || `rcpt_${userIdShort}_${ts}`
+    const rawReceipt = typeof receipt === 'string' && receipt.trim() ? receipt : `rcpt_${userIdShort}_${ts}`
     const orderReceipt = rawReceipt.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
     const order = await razorpay.orders.create({
       amount:   orderAmount,
@@ -68,7 +68,7 @@ async function handleCreateOrder(req, res) {
   }
 }
 
-router.post('/create-order', optionalAuth, handleCreateOrder)
+router.post('/create-order', requireAuth, handleCreateOrder)
 
 /* ── POST /api/payment/verify & /api/payment/verify-payment ── */
 async function handleVerifyPayment(req, res) {
@@ -77,7 +77,7 @@ async function handleVerifyPayment(req, res) {
   const signature = req.body.razorpay_signature  || req.body.signature
 
   // Validate required fields
-  if (!orderId || !paymentId || !signature) {
+  if (typeof orderId !== 'string' || typeof paymentId !== 'string' || typeof signature !== 'string' || !/^order_[A-Za-z0-9]+$/.test(orderId) || !/^pay_[A-Za-z0-9]+$/.test(paymentId) || !/^[0-9a-f]{64}$/i.test(signature)) {
     return res.status(400).json({
       success: false,
       error: 'Missing required fields: razorpay_order_id, razorpay_payment_id, razorpay_signature',
@@ -114,28 +114,11 @@ async function handleVerifyPayment(req, res) {
     return res.status(400).json({ success: false, error: 'Payment verification failed. Signature mismatch.' })
   }
 
-  // 2. Anti-replay protection: verify payment hasn't already been processed
-  if (req.user?.id) {
-    try {
-      const { data: existingPayment } = await supabaseAdmin
-        .from('payments')
-        .select('id')
-        .eq('payment_id', paymentId)
-        .maybeSingle()
-
-      if (existingPayment) {
-        return res.status(409).json({ success: false, error: 'This payment has already been verified and processed.' })
-      }
-    } catch (replayErr) {
-      console.warn('Anti-replay check failed (table may not exist yet):', replayErr?.message)
-      // Non-fatal: continue with verification — table may not be created yet
-    }
-  }
-
   // 3. Security: Fetch order details directly from Razorpay to verify plan and amount
   let rzpOrder = null
+  let capturedPayment = null
   try {
-    rzpOrder = await razorpay.orders.fetch(orderId)
+    [rzpOrder, capturedPayment] = await Promise.all([razorpay.orders.fetch(orderId), razorpay.payments.fetch(paymentId)])
   } catch (rzpErr) {
     console.error('Failed to fetch Razorpay order for verification:', rzpErr.message)
     return res.status(400).json({
@@ -146,6 +129,13 @@ async function handleVerifyPayment(req, res) {
 
   if (!rzpOrder) {
     return res.status(400).json({ success: false, error: 'Order not found in payment gateway.' })
+  }
+
+  if (rzpOrder.notes?.supabase_user_id !== req.user.id) {
+    return res.status(403).json({ success: false, error: 'Payment order does not belong to this account.' })
+  }
+  if (!capturedPayment || capturedPayment.order_id !== orderId || capturedPayment.status !== 'captured' || capturedPayment.currency !== rzpOrder.currency || capturedPayment.amount !== rzpOrder.amount) {
+    return res.status(409).json({ success: false, error: 'Payment capture could not be confirmed. Please retry verification.' })
   }
 
   // Determine trusted plan from Razorpay order notes (NEVER blindly trust client-supplied req.body.plan)
@@ -174,7 +164,7 @@ async function handleVerifyPayment(req, res) {
   }
 
   // Enforce that paid amount is at least the required price for this plan
-  if (rzpOrder.amount < planConfig.paise) {
+  if (rzpOrder.amount !== planConfig.paise || rzpOrder.currency !== planConfig.currency) {
     console.error('Payment price mismatch detected (tampering attempt):', {
       orderId,
       paidAmount: rzpOrder.amount,
@@ -193,32 +183,13 @@ async function handleVerifyPayment(req, res) {
   // 4. Record payment and update subscription if user is authenticated
   if (req.user?.id) {
     try {
-      // 4a. Insert payment ledger record
-      const { error: ledgerErr } = await supabaseAdmin.from('payments').insert({
-        user_id:    req.user.id,
-        order_id:   orderId,
-        payment_id: paymentId,
-        plan:       resolvedPlan,
-        amount:     orderAmount || 0,
-        status:     'success',
+      const { data: activation, error: activationErr } = await supabaseAdmin.rpc('activate_verified_payment', {
+        p_user_id: req.user.id, p_order_id: orderId, p_payment_id: paymentId,
+        p_plan: resolvedPlan, p_amount: orderAmount, p_currency: rzpOrder.currency,
       })
-      if (ledgerErr) console.warn('Payment ledger insert failed:', ledgerErr.message)
-
-      // 4b. Calculate subscription expiry
-      const now = new Date()
-      let expiresAt = new Date(now)
-      if (resolvedPlan === 'yearly') {
-        expiresAt.setFullYear(expiresAt.getFullYear() + 1)
-      } else {
-        expiresAt.setMonth(expiresAt.getMonth() + 1)
-      }
-
-      // 4c. Update user profile with subscription
-      const { error: profileErr } = await supabaseAdmin.from('profiles').update({
-        plan:                resolvedPlan,
-        updated_at:          now.toISOString(),
-      }).eq('id', req.user.id)
-      if (profileErr) console.warn('Profile update failed:', profileErr.message)
+      if (activationErr) throw activationErr
+      if (activation !== 'activated' && activation !== 'already_processed') throw new Error('Payment activation not confirmed')
+      if (activation === 'already_processed') return res.json({ success: true, message: 'Payment already verified.', payment_id: paymentId, order_id: orderId, plan: resolvedPlan })
 
       // 4d. Send confirmation email (non-blocking)
       try {
@@ -244,6 +215,7 @@ async function handleVerifyPayment(req, res) {
     } catch (err) {
       // CRITICAL: Log full error for debugging payment issues
       console.error('Post-payment account updates FAILED:', err)
+      return res.status(503).json({ success: false, error: 'Payment was captured, but account activation could not be confirmed. Retry verification or contact support with the payment ID.' })
     }
   }
 
@@ -256,8 +228,8 @@ async function handleVerifyPayment(req, res) {
   })
 }
 
-router.post('/verify', optionalAuth, handleVerifyPayment)
-router.post('/verify-payment', optionalAuth, handleVerifyPayment)
+router.post('/verify', requireAuth, handleVerifyPayment)
+router.post('/verify-payment', requireAuth, handleVerifyPayment)
 
 /* ── POST /api/payment/webhook ─────────────────────────────── */
 router.post('/webhook', async (req, res) => {
@@ -288,60 +260,27 @@ router.post('/webhook', async (req, res) => {
   }
 
   const event = req.body
-  const eventId = event.event_id || `${event.event}_${Date.now()}`
-  const eventType = event.event
-
-  // Idempotency check (non-fatal if webhook_events table doesn't exist)
-  try {
-    const { data: existing } = await supabaseAdmin
-      .from('webhook_events')
-      .select('id')
-      .eq('event_id', eventId)
-      .maybeSingle()
-
-    if (existing) {
-      return res.status(200).json({ status: 'already_processed' })
-    }
-  } catch (idempotencyErr) {
-    console.warn('Webhook idempotency check failed (table may not exist):', idempotencyErr?.message)
-  }
-
-  // Log webhook event
-  await supabaseAdmin.from('webhook_events').insert({
-    event_id:   eventId,
-    event_type: eventType,
-    payload:    event,
-    processed:  true,
-  }).catch(err => console.error('Failed to log webhook event:', err))
-
-  // Handle relevant events
-  if (eventType === 'payment.captured') {
+  if (event.event === 'payment.captured') {
     const payment = event.payload?.payment?.entity
-    if (payment) {
-      const userId = payment.notes?.supabase_user_id
-      const planKey = payment.notes?.plan
-      const resolvedWebhookPlan = resolvePlanKey(planKey)
-      const planConfig = getPlan(resolvedWebhookPlan)
-      if (userId && resolvedWebhookPlan && isPaidPlan(resolvedWebhookPlan) && planConfig && (!payment.amount || payment.amount >= planConfig.paise)) {
-        // Update profile (same as verify endpoint, serves as backup)
-        const now = new Date()
-        let expiresAt = new Date(now)
-        if (resolvedWebhookPlan === 'yearly') expiresAt.setFullYear(expiresAt.getFullYear() + 1)
-        else expiresAt.setMonth(expiresAt.getMonth() + 1)
-
-        const { error: whProfileErr } = await supabaseAdmin.from('profiles').update({
-          plan:                resolvedWebhookPlan,
-          updated_at:          now.toISOString(),
-        }).eq('id', userId)
-        if (whProfileErr) console.error('Webhook profile update error:', whProfileErr)
-      } else if (payment.amount && planConfig && payment.amount < planConfig.paise) {
-        console.warn('Webhook ignored underpaid payment:', payment.id, 'paid:', payment.amount, 'required:', planConfig.paise)
+    if (!payment?.id || !payment.order_id || payment.status !== 'captured') {
+      return res.status(400).json({ error: 'Invalid captured payment event.' })
+    }
+    try {
+      const order = await razorpay.orders.fetch(payment.order_id)
+      const planKey = resolvePlanKey(order.notes?.plan)
+      const plan = getPlan(planKey)
+      const userId = order.notes?.supabase_user_id
+      if (!userId || !plan || !isPaidPlan(planKey) || order.amount !== plan.paise || payment.amount !== order.amount || payment.currency !== plan.currency || order.currency !== plan.currency) {
+        return res.status(400).json({ error: 'Payment order cannot be matched to a valid subscription.' })
       }
-    }
-  } else if (eventType === 'payment.failed') {
-    const payment = event.payload?.payment?.entity
-    if (payment) {
-      console.warn('Payment failed via webhook:', payment.id, payment.error_description)
+      const { data: activation, error } = await supabaseAdmin.rpc('activate_verified_payment', {
+        p_user_id: userId, p_order_id: order.id, p_payment_id: payment.id,
+        p_plan: planKey, p_amount: payment.amount, p_currency: payment.currency,
+      })
+      if (error || !['activated', 'already_processed'].includes(activation)) throw error || new Error('Activation not confirmed')
+    } catch (err) {
+      console.error('Captured payment webhook activation failed:', err?.message)
+      return res.status(503).json({ error: 'Payment activation could not be confirmed.' })
     }
   }
 

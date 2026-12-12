@@ -33,10 +33,10 @@ export function validateResumeBackup(parsed) {
   if (!isRecord(resumeData) || !isRecord(resumeData.personal)) throw new Error('Invalid JSON resume schema: missing personal info.')
   if (Object.values(resumeData.personal).some(value => typeof value !== 'string')) throw new Error('Invalid personal info fields.')
   if (resumeData.summary !== undefined && typeof resumeData.summary !== 'string') throw new Error('Invalid summary.')
-  for (const section of ['skills', 'certifications']) {
+  for (const section of ['skills']) {
     if (section in resumeData && !isStringArray(resumeData[section])) throw new Error(`Invalid ${section} section.`)
   }
-  for (const section of ['experience', 'education', 'projects']) {
+  for (const section of ['experience', 'education', 'projects', 'certifications']) {
     if (!(section in resumeData)) continue
     const rows = resumeData[section]
     if (!Array.isArray(rows) || rows.some(row => !isRecord(row))) throw new Error(`Invalid ${section} section.`)
